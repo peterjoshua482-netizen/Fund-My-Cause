@@ -4,38 +4,70 @@
   "private": true,
   "workspaces": [
     "apps/*",
-    "packages/*"
+    "packages/*",
+    "sdks/*",
+    "services/*"
   ],
   "scripts": {
     "dev": "npm run dev --workspace=apps/interface",
-    "build": "npm run build --workspace=apps/interface",
-    "lint": "npm run lint --workspace=apps/interface",
+    "build": "npm run build --workspace=packages/shared-utils && npm run build --workspace=apps/interface",
+    "lint": "eslint apps/interface/src apps/components-lib/src packages sdks services e2e",
+    "lint:dead-code": "knip",
+    "lint:imports": "node scripts/lint-imports.mjs",
+    "lint:imports:fix": "node scripts/lint-imports.mjs --fix",
+    "lint:ratchet": "node scripts/lint-ratchet.mjs",
+    "lint:ratchet:update": "node scripts/lint-ratchet.mjs --update",
+    "lint:e2e-skips": "node scripts/check-e2e-skips.mjs",
+    "lint:all": "npm run lint && npm run lint:imports && npm run lint:custom-rules && npm run lint:e2e-skips && npm run lint:dead-code",
+    "test:quality": "node --test eslint-rules/__tests__/*.test.mjs scripts/__tests__/*.test.mjs",
+    "test:a11y": "playwright test --grep @a11y",
+    "test:contrast": "npx --yes ts-node scripts/check-contrast.ts",
+    "test:unit": "npm run test --workspace=packages/shared-utils && npm run test --workspace=apps/interface",
+    "test:coverage": "npm run test:coverage --workspace=packages/shared-utils && npm run test:coverage --workspace=apps/components-lib && npm run test:coverage --workspace=apps/interface",
     "contracts:build": "cargo build --release --target wasm32-unknown-unknown --manifest-path contracts/crowdfund/Cargo.toml",
     "contracts:test": "cargo test --workspace",
     "test:e2e": "playwright test",
     "fixtures:generate": "npx ts-node scripts/generate-fixtures.ts",
     "seed:testnet": "bash scripts/seed-testnet.sh",
-    "format": "cd apps/interface && npx prettier --write",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "prepare": "husky"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.8.0",
     "@commitlint/cli": "^20.5.2",
     "@commitlint/config-conventional": "^20.5.0",
+    "@eslint/js": "^9.39.4",
+    "@next/eslint-plugin-next": "^16.3.3",
     "@playwright/test": "^1.58.2",
+    "@typescript-eslint/eslint-plugin": "^8.0.0",
+    "@typescript-eslint/parser": "^8.0.0",
+    "eslint": "9.39.4",
+    "eslint-plugin-jsx-a11y": "^6.10.2",
     "eslint-plugin-react-hooks": "^5.2.0",
     "husky": "^9.1.7",
+    "knip": "^6.57.0",
     "lint-staged": "^16.4.0",
     "prettier": "^3.8.3"
   },
   "lint-staged": {
-    "apps/interface/**/*.{ts,tsx}": [
-      "eslint --config apps/interface/eslint.config.js --max-warnings=0",
+    "*.{js,jsx,ts,tsx,mjs,cjs,json,css,scss,yml,yaml}": [
       "prettier --write"
+    ],
+    "apps/**/*.{ts,tsx}": [
+      "eslint --max-warnings=0"
     ],
     "*.rs": [
       "bash -c 'cargo fmt --all -- --check'",
-      "bash -c 'cargo clippy --workspace'"
+      "bash scripts/rust-clippy-check.sh"
+    ],
+    "*.{ts,tsx}": [
+      "bash scripts/lint-staged-check.sh"
+    ]
+  },
+  "msw": {
+    "workerDirectory": [
+      "apps/interface/public"
     ]
   }
 }

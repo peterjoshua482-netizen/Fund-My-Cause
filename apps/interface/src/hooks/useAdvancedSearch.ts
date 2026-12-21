@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { useDebouncedValue } from "@packages/shared-utils";
 import type { Campaign } from "@/types/campaign";
 import {
   advancedSearch,
@@ -32,28 +33,34 @@ export function useAdvancedSearch(campaigns: Campaign[]) {
   const searchParams = useSearchParams();
 
   // Parse filters from URL — recomputed whenever searchParams changes
-  const filters: SearchFilters = useMemo(() => ({
-    query: searchParams.get("q") ?? "",
-    category: searchParams.get("category") ?? undefined,
-    status: (searchParams.get("filter") as FilterStatus) ?? "all",
-    goalMin: searchParams.get("goalMin")
-      ? Number(searchParams.get("goalMin"))
-      : undefined,
-    goalMax: searchParams.get("goalMax")
-      ? Number(searchParams.get("goalMax"))
-      : undefined,
-    dateFrom: searchParams.get("dateFrom") ?? undefined,
-    dateTo: searchParams.get("dateTo") ?? undefined,
-    // Keep "recent" as-is — advancedSearch treats it as "newest"
-    sort: (searchParams.get("sort") ?? "recent") as SortOption,
-    page: Math.max(1, Number(searchParams.get("page") ?? "1")),
-    pageSize: Math.max(1, Number(searchParams.get("pageSize") ?? "9")),
-  }), [searchParams]);
+  const filters: SearchFilters = useMemo(
+    () => ({
+      query: searchParams.get("q") ?? "",
+      category: searchParams.get("category") ?? undefined,
+      status: (searchParams.get("filter") as FilterStatus) ?? "all",
+      goalMin: searchParams.get("goalMin")
+        ? Number(searchParams.get("goalMin"))
+        : undefined,
+      goalMax: searchParams.get("goalMax")
+        ? Number(searchParams.get("goalMax"))
+        : undefined,
+      dateFrom: searchParams.get("dateFrom") ?? undefined,
+      dateTo: searchParams.get("dateTo") ?? undefined,
+      // Keep "recent" as-is — advancedSearch treats it as "newest"
+      sort: (searchParams.get("sort") ?? "recent") as SortOption,
+      page: Math.max(1, Number(searchParams.get("page") ?? "1")),
+      pageSize: Math.max(1, Number(searchParams.get("pageSize") ?? "9")),
+    }),
+    [searchParams],
+  );
 
   // Local controlled input value (debounced to URL)
   const [inputValue, setInputValue] = useState(filters.query ?? "");
+  // Shared debounce helper — single source of truth for the 300 ms delay
+  const debouncedInput = useDebouncedValue(inputValue, 300);
   // User category preference state (persisted to localStorage)
-  const [preferences, setPreferences] = useState<UserPreferences>(loadPreferences);
+  const [preferences, setPreferences] =
+    useState<UserPreferences>(loadPreferences);
 
   const [showAdvanced, setShowAdvanced] = useState(false);
 
@@ -65,12 +72,31 @@ export function useAdvancedSearch(campaigns: Campaign[]) {
     setInputValue(filters.query ?? "");
   }, [filters.query]);
 
-  // Debounce: push input changes to URL after 300 ms
+  const updateParam = useCallback(
+    (key: string, value: string | undefined) => {
+      const params = new URLSearchParams(searchParams.toString());
+      const shouldDelete =
+        !value ||
+        (key === "filter" && value === "all") ||
+        (key === "sort" && value === "newest") ||
+        (key === "page" && value === "1");
+      if (shouldDelete) {
+        params.delete(key);
+      } else {
+        params.set(key, value);
+      }
+      // Reset to page 1 on any filter change
+      if (key !== "page") params.delete("page");
+      const qs = params.toString();
+      router.replace(qs ? `${BASE_PATH}?${qs}` : BASE_PATH, { scroll: false });
+    },
+    [router, searchParams],
+  );
+
+  // Push debounced input changes to the URL (shareable links)
   useEffect(() => {
-    const t = setTimeout(() => updateParam("q", inputValue), 300);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [inputValue]);
+    updateParam("q", debouncedInput);
+  }, [debouncedInput, updateParam]);
 
   // Record each new search query in preferences
   useEffect(() => {
@@ -81,7 +107,7 @@ export function useAdvancedSearch(campaigns: Campaign[]) {
       setPreferences(updated);
       savePreferences(updated);
     }
-  }, [filters.query]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [filters.query, preferences]);
 
   // ── Derived state ──────────────────────────────────────────────────────────
 
@@ -110,26 +136,6 @@ export function useAdvancedSearch(campaigns: Campaign[]) {
     filters.dateFrom ||
     filters.dateTo
   );
-
-  // ── URL helpers ────────────────────────────────────────────────────────────
-
-  function updateParam(key: string, value: string | undefined) {
-    const params = new URLSearchParams(searchParams.toString());
-    const shouldDelete =
-      !value ||
-      (key === "filter" && value === "all") ||
-      (key === "sort" && value === "newest") ||
-      (key === "page" && value === "1");
-    if (shouldDelete) {
-      params.delete(key);
-    } else {
-      params.set(key, value);
-    }
-    // Reset to page 1 on any filter change
-    if (key !== "page") params.delete("page");
-    const qs = params.toString();
-    router.replace(qs ? `${BASE_PATH}?${qs}` : BASE_PATH, { scroll: false });
-  }
 
   // Apply all advanced filter fields in a single URL update
   const applyAdvancedFilters = useCallback(
@@ -176,14 +182,12 @@ export function useAdvancedSearch(campaigns: Campaign[]) {
       }
       updateParam(key, value);
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [preferences, searchParams],
+    [preferences, updateParam],
   );
 
   const setPage = useCallback(
     (p: number) => updateParam("page", String(p)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [searchParams],
+    [updateParam],
   );
 
   const setPageSize = useCallback(

@@ -4,14 +4,16 @@
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
+import { AchievementTier, AchievementType } from "@/types/gamification";
 import type {
   Achievement,
   AchievementProgress,
-  AchievementType,
   GamificationProfile,
   AchievementUnlockedEvent,
 } from "@/types/gamification";
 import { QUERY_KEYS } from "@/lib/queryKeys";
+import { queryDefaults, mutationDefaults } from "@/lib/queryClient";
+import { computeAchievementStats, buildReferralCode } from "@fm/shared-utils";
 
 interface UseAchievementsParams {
   userAddress?: string;
@@ -92,13 +94,15 @@ const ACHIEVEMENT_DEFINITIONS = {
     title: "Goal Crusher",
     description: "Help 5 campaigns exceed their goal by 50%+",
     icon: "💪",
-    tier: "legendary" as const,
+    tier: AchievementTier.LEGENDARY,
+    xpReward: 2000,
   },
-  trending_backer: {
+  [AchievementType.TRENDING_BACKER]: {
     title: "Trending Backer",
     description: "Be the top contributor to a trending campaign",
     icon: "🔥",
-    tier: "legendary" as const,
+    tier: AchievementTier.LEGENDARY,
+    xpReward: 2000,
   },
 };
 
@@ -106,15 +110,15 @@ const ACHIEVEMENT_DEFINITIONS = {
  * Fetch user achievements
  */
 async function fetchUserAchievements(
-  userAddress: string
+  _userAddress: string,
 ): Promise<Achievement[]> {
-  // Mocked pending Issue #12 (achievements contract: unlock conditions are
-  // still TODO'd on-chain). Replace with a real contract/API read once #12 lands.
+  // Mocked pending #1981 (achievements contract: unlock conditions are
+  // still TODO(#1981) on-chain). Replace with a real contract/API read once #1981 lands.
   const achievements: Achievement[] = [
     {
       id: "ach_1",
-      type: "first_contribution" as AchievementType,
-      tier: "common",
+      type: AchievementType.FIRST_CONTRIBUTION,
+      tier: AchievementTier.COMMON,
       title: "First Step",
       description: "Make your first contribution",
       icon: "🎬",
@@ -123,8 +127,8 @@ async function fetchUserAchievements(
     },
     {
       id: "ach_2",
-      type: "super_supporter" as AchievementType,
-      tier: "uncommon",
+      type: AchievementType.SUPER_SUPPORTER,
+      tier: AchievementTier.UNCOMMON,
       title: "Super Supporter",
       description: "Contribute to 10 different campaigns",
       icon: "⭐",
@@ -141,40 +145,40 @@ async function fetchUserAchievements(
  * Fetch user achievement progress
  */
 async function fetchAchievementProgress(
-  userAddress: string
+  _userAddress: string,
 ): Promise<AchievementProgress[]> {
   // Mocked pending Issue #12 (achievements contract: stub leaderboard ranking,
   // unlock conditions unresolved). Replace with a real contract/API read once #12 lands.
   const progress: AchievementProgress[] = [
     {
-      type: "mega_donor",
+      type: AchievementType.MEGA_DONOR,
       title: "Mega Donor",
       description: "Reach a total of 1000 XLM in contributions",
       progress: 350,
       required: 1000,
       isUnlocked: false,
       icon: "💰",
-      tier: "rare",
+      tier: AchievementTier.RARE,
     },
     {
-      type: "consistent_contributor",
+      type: AchievementType.CONSISTENT_CONTRIBUTOR,
       title: "Consistent Contributor",
       description: "Contribute for 30 consecutive days",
       progress: 12,
       required: 30,
       isUnlocked: false,
       icon: "📅",
-      tier: "rare",
+      tier: AchievementTier.RARE,
     },
     {
-      type: "referral_champion",
+      type: AchievementType.REFERRAL_CHAMPION,
       title: "Referral Champion",
       description: "Refer 20 successful contributors",
       progress: 5,
       required: 20,
       isUnlocked: false,
       icon: "🎯",
-      tier: "epic",
+      tier: AchievementTier.EPIC,
     },
   ];
 
@@ -185,7 +189,7 @@ async function fetchAchievementProgress(
  * Fetch user gamification profile
  */
 async function fetchGamificationProfile(
-  userAddress: string
+  userAddress: string,
 ): Promise<GamificationProfile> {
   // Mocked pending Issue #12 (achievements contract not yet finished).
   // Replace with a real contract/API read once #12 lands.
@@ -195,7 +199,7 @@ async function fetchGamificationProfile(
     totalPoints: 2150,
     contributionStreak: 12,
     lastContributionDate: Date.now() - 86400000,
-    referralCode: "FM" + userAddress.slice(0, 6).toUpperCase(),
+    referralCode: buildReferralCode(userAddress),
     referralsCount: 5,
     leaderboardRank: 87,
     level: 5,
@@ -221,11 +225,9 @@ export function useAchievements({
     error: achievementsError,
   } = useQuery<Achievement[]>({
     queryKey: QUERY_KEYS.achievements(userAddress ?? ""),
-    queryFn: () =>
-      userAddress
-        ? fetchUserAchievements(userAddress)
-        : Promise.resolve([]),
+    queryFn: () => fetchUserAchievements(userAddress as string),
     enabled: enabled && !!userAddress,
+    ...queryDefaults,
   });
 
   // Fetch achievement progress
@@ -235,11 +237,9 @@ export function useAchievements({
     error: progressError,
   } = useQuery<AchievementProgress[]>({
     queryKey: QUERY_KEYS.achievementProgress(userAddress ?? ""),
-    queryFn: () =>
-      userAddress
-        ? fetchAchievementProgress(userAddress)
-        : Promise.resolve([]),
+    queryFn: () => fetchAchievementProgress(userAddress as string),
     enabled: enabled && !!userAddress,
+    ...queryDefaults,
   });
 
   // Fetch gamification profile
@@ -247,13 +247,11 @@ export function useAchievements({
     data: profile,
     isLoading: profileLoading,
     error: profileError,
-  } = useQuery<GamificationProfile>({
+  } = useQuery<GamificationProfile | null>({
     queryKey: QUERY_KEYS.gamificationProfile(userAddress ?? ""),
-    queryFn: () =>
-      userAddress
-        ? fetchGamificationProfile(userAddress)
-        : Promise.resolve(null as any),
+    queryFn: () => fetchGamificationProfile(userAddress as string),
     enabled: enabled && !!userAddress,
+    ...queryDefaults,
   });
 
   // Mutation to unlock achievement
@@ -269,7 +267,7 @@ export function useAchievements({
         achievement: {
           id: `ach_${achievementType}`,
           type: achievementType,
-          tier: "common",
+          tier: AchievementTier.COMMON,
           title: "Achievement",
           description: "You unlocked an achievement",
           icon: "🏆",
@@ -292,13 +290,14 @@ export function useAchievements({
         queryKey: QUERY_KEYS.gamificationProfile(userAddress ?? ""),
       });
     },
+    ...mutationDefaults,
   });
 
   // Mutation to share achievement
   const shareAchievementMutation = useMutation({
     mutationFn: async ({
-      achievementId,
-      platform,
+      achievementId: _achievementId,
+      platform: _platform,
     }: {
       achievementId: string;
       platform: string;
@@ -306,30 +305,24 @@ export function useAchievements({
       // Mocked pending Issue #12 (no share-tracking entrypoint on the
       // achievements contract yet). Replace with a real API/contract call once #12 lands.
     },
+    ...mutationDefaults,
   });
 
   // Compute statistics
-  const stats = useMemo(() => {
-    const total = Object.keys(ACHIEVEMENT_DEFINITIONS).length;
-    const unlocked = achievements.length;
-    const completion = total > 0 ? (unlocked / total) * 100 : 0;
-
-    return {
-      total,
-      unlocked,
-      completion,
-      nextMilestone:
-        unlocked % 5 === 0
-          ? unlocked + 5
-          : Math.ceil(unlocked / 5) * 5,
-    };
-  }, [achievements]);
+  const stats = useMemo(
+    () =>
+      computeAchievementStats(
+        Object.keys(ACHIEVEMENT_DEFINITIONS).length,
+        achievements.length,
+      ),
+    [achievements],
+  );
 
   return {
     // Data
     achievements,
     progressData,
-    profile,
+    profile: profile ?? null,
     stats,
 
     // Loading states
@@ -339,7 +332,7 @@ export function useAchievements({
     profileLoading,
 
     // Errors
-    error: achievementsError || progressError || profileError,
+    error: achievementsError ?? progressError ?? profileError ?? null,
     achievementsError,
     progressError,
     profileError,
@@ -349,7 +342,7 @@ export function useAchievements({
       (type: AchievementType) => {
         return unlockAchievementMutation.mutate({ achievementType: type });
       },
-      [unlockAchievementMutation]
+      [unlockAchievementMutation],
     ),
     shareAchievement: useCallback(
       (id: string, platform: string) => {
@@ -358,7 +351,7 @@ export function useAchievements({
           platform,
         });
       },
-      [shareAchievementMutation]
+      [shareAchievementMutation],
     ),
 
     // Mutations

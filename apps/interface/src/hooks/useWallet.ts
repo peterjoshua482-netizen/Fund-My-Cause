@@ -1,9 +1,10 @@
-import { useEffect, useCallback } from "react";
+import { useEffect, useCallback, useMemo } from "react";
 import { useToast } from "@/components/ui/Toast";
 import { useXlmBalance } from "@/hooks/useXlmBalance";
 import { useWalletSlice } from "@/hooks/useWalletSlice";
+import type { UseWalletReturn } from "@/types";
 
-export function useWallet() {
+export function useWallet(): UseWalletReturn {
   const {
     address,
     isConnecting,
@@ -41,18 +42,34 @@ export function useWallet() {
     [signTxAction, addToast],
   );
 
-  return {
-    address,
-    xlmBalance,
-    refreshBalance,
-    connect,
-    disconnect,
-    signTx,
-    isConnecting,
-    isAutoConnecting,
-    isSigning,
-    error,
-    networkMismatch,
-    walletNetwork,
-  };
+  return useMemo(
+    () => ({
+      address,
+      xlmBalance,
+      refreshBalance,
+      connect,
+      disconnect,
+      signTx,
+      isConnecting,
+      isAutoConnecting,
+      isSigning,
+      error,
+      networkMismatch,
+      walletNetwork,
+    }),
+    [
+      address,
+      xlmBalance,
+      refreshBalance,
+      connect,
+      disconnect,
+      signTx,
+      isConnecting,
+      isAutoConnecting,
+      isSigning,
+      error,
+      networkMismatch,
+      walletNetwork,
+    ],
+  );
 }

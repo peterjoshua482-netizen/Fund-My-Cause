@@ -1,16 +1,27 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
+import dynamic from "next/dynamic";
 import Image from "next/image";
-import { Loader2, Copy, Check, ExternalLink } from "lucide-react";
+import { Copy, Check, ExternalLink } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ProgressBar } from "@/components/ui/ProgressBar";
 import { CountdownTimer } from "@/components/ui/CountdownTimer";
 import { ShareButton } from "@/components/ui/ShareButton";
-import { ContributionLeaderboard } from "@/components/ui/ContributionLeaderboard";
+import { ContributorList } from "@/components/campaign-detail/ContributorList";
 import { EmbedCodeGenerator } from "@/components/ui/EmbedCodeGenerator";
+
+// Lazy-load UpdatesFeed — not needed on initial paint
+const UpdatesFeed = dynamic(
+  () =>
+    import("@/components/campaign-detail/UpdatesFeed").then(
+      (m) => m.UpdatesFeed,
+    ),
+  { ssr: false },
+);
 import { useCampaign } from "@/hooks/useCampaign";
 import { useWallet } from "@/hooks/useWallet";
+import { CampaignProvider, useCampaignContext } from "./CampaignContext";
 import { CampaignActions } from "./CampaignActions";
 import { formatXLM, formatAddress } from "@/lib/format";
 import { SimilarCampaigns } from "@/components/ui/SimilarCampaigns";
@@ -25,7 +36,8 @@ import { GoalSuccessModal } from "@/components/ui/GoalSuccessModal";
 import { GoalSuccessBadge } from "@/components/ui/GoalSuccessBadge";
 import { ShareModal } from "@/components/ui/ShareModal";
 import { PausedBanner } from "@/components/ui/PausedBanner";
-import { CampaignAnalytics } from "@/components/ui/CampaignAnalytics";
+import { LazyCampaignAnalytics } from "@/lib/lazy-components";
+import { CampaignDetailSkeleton } from "@fund-my-cause/components";
 import { useTranslations } from "next-intl";
 
 function ContractIdRow({ contractId }: { contractId: string }) {
@@ -111,11 +123,7 @@ export function CampaignDetailContent({ contractId }: { contractId: string }) {
   }, [info, stats, address]);
 
   if (loading) {
-    return (
-      <div className="flex justify-center py-24">
-        <Loader2 size={32} className="animate-spin text-indigo-400" />
-      </div>
-    );
+    return <CampaignDetailSkeleton />;
   }
 
   if (error || !info || !stats) {
@@ -146,6 +154,69 @@ export function CampaignDetailContent({ contractId }: { contractId: string }) {
   const totalRaisedXlm = Number(stats.totalRaised) / 1e7;
 
   return (
+    <CampaignProvider
+      value={{
+        contractId,
+        info,
+        stats,
+        address,
+        progress,
+        deadlineIso,
+        deadlinePassed,
+        goalMet,
+        totalRaisedXlm,
+        pauseReason,
+        applyOptimisticContribution,
+        rollbackOptimistic,
+      }}
+    >
+      <CampaignDetailView
+        contractId={contractId}
+        showConfetti={showConfetti}
+        showSuccessModal={showSuccessModal}
+        showShareModal={showShareModal}
+        onCloseSuccessModal={() => setShowSuccessModal(false)}
+        onCloseShareModal={() => setShowShareModal(false)}
+        onShareFromSuccessModal={() => {
+          setShowSuccessModal(false);
+          setShowShareModal(true);
+        }}
+      />
+    </CampaignProvider>
+  );
+}
+
+interface CampaignDetailViewProps {
+  contractId: string;
+  showConfetti: boolean;
+  showSuccessModal: boolean;
+  showShareModal: boolean;
+  onCloseSuccessModal: () => void;
+  onCloseShareModal: () => void;
+  onShareFromSuccessModal: () => void;
+}
+
+function CampaignDetailView({
+  contractId,
+  showConfetti,
+  showSuccessModal,
+  showShareModal,
+  onCloseSuccessModal,
+  onCloseShareModal,
+  onShareFromSuccessModal,
+}: CampaignDetailViewProps) {
+  const {
+    info,
+    stats,
+    address,
+    progress,
+    deadlineIso,
+    goalMet,
+    totalRaisedXlm,
+    pauseReason,
+  } = useCampaignContext();
+
+  return (
     <>
       {showConfetti && <Confetti />}
 
@@ -153,12 +224,9 @@ export function CampaignDetailContent({ contractId }: { contractId: string }) {
         <GoalSuccessModal
           campaignTitle={info.title}
           totalRaisedXlm={totalRaisedXlm}
-          onClose={() => setShowSuccessModal(false)}
-          onShare={() => {
-            setShowSuccessModal(false);
-            setShowShareModal(true);
-          }}
-          onWithdraw={() => setShowSuccessModal(false)}
+          onClose={onCloseSuccessModal}
+          onShare={onShareFromSuccessModal}
+          onWithdraw={onCloseSuccessModal}
           alreadyWithdrawn={info.status === "Successful"}
         />
       )}
@@ -167,7 +235,7 @@ export function CampaignDetailContent({ contractId }: { contractId: string }) {
         <ShareModal
           campaignId={contractId}
           campaignTitle={info.title}
-          onClose={() => setShowShareModal(false)}
+          onClose={onCloseShareModal}
         />
       )}
 
@@ -227,7 +295,7 @@ export function CampaignDetailContent({ contractId }: { contractId: string }) {
           </div>
         </div>
 
-        <CampaignAnalytics stats={stats} info={info} />
+        <LazyCampaignAnalytics stats={stats} info={info} />
 
         <p className="leading-relaxed text-gray-700 dark:text-gray-300">
           {info.description}
@@ -241,10 +309,16 @@ export function CampaignDetailContent({ contractId }: { contractId: string }) {
           ) : null;
         })()}
 
-        <ContributionLeaderboard
+        <ContributorList
           contractId={contractId}
           totalRaised={stats.totalRaised}
           connectedAddress={address}
+        />
+
+        <UpdatesFeed
+          campaignId={contractId}
+          campaignTitle={info.title}
+          connectedAddress={address ?? undefined}
         />
 
         <ShareButton campaignId={contractId} campaignTitle={info.title} />
@@ -274,16 +348,7 @@ export function CampaignDetailContent({ contractId }: { contractId: string }) {
           </div>
         )}
 
-        <CampaignActions
-          contractId={contractId}
-          creator={info.creator}
-          deadlinePassed={deadlinePassed}
-          goalMet={goalMet}
-          campaignTitle={info.title}
-          status={info.status}
-          onOptimisticContribute={applyOptimisticContribution}
-          onRollbackOptimistic={rollbackOptimistic}
-        />
+        <CampaignActions />
 
         {/* Team Management (RBAC) — visible once a wallet is connected */}
         {address && (
@@ -299,7 +364,7 @@ export function CampaignDetailContent({ contractId }: { contractId: string }) {
         {/* Trust Signals */}
         {(() => {
           const mock = ALL_CAMPAIGNS.find((c) => c.id === contractId);
-          const trustData = {
+          const trustData: Record<string, unknown> = {
             isVerified: true,
             campaignCount: 3,
             accountAgeDays: 420,

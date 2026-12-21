@@ -1,7 +1,5 @@
 const STROOPS_PER_XLM = 10_000_000n;
 
-type Locale = string;
-
 // ── Locale Mapping ────────────────────────────────────────────────────────
 
 const LOCALE_MAP: Record<string, string> = {
@@ -16,7 +14,7 @@ const LOCALE_MAP: Record<string, string> = {
 
 const RTL_LOCALES = ["ar", "he"];
 
-function localeToIntlCode(locale: string): string {
+export function localeToIntlCode(locale: string): string {
   return LOCALE_MAP[locale] ?? locale;
 }
 
@@ -24,47 +22,120 @@ function isRTLLocale(locale: string): boolean {
   return RTL_LOCALES.includes(locale);
 }
 
+// ── Amount Formatting ─────────────────────────────────────────────────────
+
+export type FormatAmountUnit = "XLM" | "stroops" | "fiat";
+
+export interface FormatAmountOptions {
+  /** ISO 4217 currency code used when `unit` is "fiat". Defaults to "USD". */
+  currency?: string;
+  /** App locale key (e.g. "en", "ar"). Defaults to "en". */
+  locale?: string;
+  /**
+   * How to interpret `amount`:
+   * - "XLM" (default): amount is in XLM, rendered with 2 decimals + "XLM" suffix.
+   * - "stroops": amount is in stroops, converted to XLM before formatting.
+   * - "fiat": amount is a fiat value, rendered with Intl currency style.
+   */
+  unit?: FormatAmountUnit;
+  /** Override the maximum fraction digits (defaults: 2 for XLM/fiat, 0 for JPY). */
+  maximumFractionDigits?: number;
+}
+
+const ZERO_DECIMAL_CURRENCIES = new Set(["JPY", "KRW", "VND", "CLP", "ISK"]);
+
+function isValidCurrencyCode(currency: string): boolean {
+  try {
+    // Throws RangeError for structurally invalid codes.
+    new Intl.NumberFormat("en-US", { style: "currency", currency });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Centralized, locale-aware amount formatter.
+ *
+ * @example
+ * formatAmount(1234.5) // "1,234.50 XLM"
+ * formatAmount(12_345_000n, { unit: "stroops" }) // "1.23 XLM"
+ * formatAmount(1234.5, { unit: "fiat" }) // "$1,234.50"
+ * formatAmount(1234, { unit: "fiat", currency: "JPY" }) // "¥1,234"
+ */
+export function formatAmount(
+  amount: number | bigint,
+  options: FormatAmountOptions = {},
+): string {
+  const {
+    currency = "USD",
+    locale = "en",
+    unit = "XLM",
+    maximumFractionDigits,
+  } = options;
+
+  const intlCode = localeToIntlCode(locale);
+
+  if (unit === "fiat") {
+    const code = currency.toUpperCase();
+    const resolvedCurrency = isValidCurrencyCode(code) ? code : "USD";
+    const digits =
+      maximumFractionDigits ??
+      (ZERO_DECIMAL_CURRENCIES.has(resolvedCurrency) ? 0 : 2);
+    return new Intl.NumberFormat(intlCode, {
+      style: "currency",
+      currency: resolvedCurrency,
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    }).format(Number(amount));
+  }
+
+  const xlm =
+    unit === "stroops"
+      ? Number(amount) / Number(STROOPS_PER_XLM)
+      : Number(amount);
+  const digits = maximumFractionDigits ?? 2;
+  const formatted = new Intl.NumberFormat(intlCode, {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(xlm);
+  return `${formatted} XLM`;
+}
+
 // ── XLM Formatting ────────────────────────────────────────────────────────
 
 /** "1,234.56 XLM" — uses locale-aware number formatting */
 export function formatXLM(stroops: bigint, locale: string = "en"): string {
-  const xlm = Number(stroops) / Number(STROOPS_PER_XLM);
-  return `${xlm.toLocaleString(localeToIntlCode(locale), { minimumFractionDigits: 2, maximumFractionDigits: 2 })} XLM`;
+  return formatAmount(stroops, { unit: "stroops", locale });
 }
 
 /** Locale-aware XLM amount formatter — returns a plain number string */
-export function formatXLMAmount(stroops: bigint, locale: string = "en"): string {
-  const xlm = Number(stroops) / Number(STROOPS_PER_XLM);
-  return xlm.toLocaleString(localeToIntlCode(locale), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export function formatXLMAmount(
+  stroops: bigint,
+  locale: string = "en",
+): string {
+  return formatAmount(stroops, { unit: "stroops", locale }).replace(
+    / XLM$/,
+    "",
+  );
 }
 
 // ── Currency Formatting ──────────────────────────────────────────────────
 
 /** "$1,234.56" — uses locale-aware currency formatting */
 export function formatUSD(amount: number, locale: string = "en"): string {
-  return amount.toLocaleString(localeToIntlCode(locale), {
-    style: "currency",
-    currency: "USD",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
+  return formatAmount(amount, { unit: "fiat", currency: "USD", locale });
 }
 
 /** Format currency with locale and RTL support */
 export function formatCurrency(
   amount: number,
   currency: string = "USD",
-  locale: string = "en"
+  locale: string = "en",
 ): string {
-  const intlCode = localeToIntlCode(locale);
   const isRTL = isRTLLocale(locale);
 
-  const formatted = new Intl.NumberFormat(intlCode, {
-    style: "currency",
-    currency,
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(amount);
+  const formatted = formatAmount(amount, { unit: "fiat", currency, locale });
 
   // For RTL locales, ensure proper directional formatting
   if (isRTL) {
@@ -77,7 +148,7 @@ export function formatCurrency(
 export function formatCurrencyRTL(
   amount: number,
   currency: string = "USD",
-  locale: string = "en"
+  locale: string = "en",
 ): string {
   const intlCode = localeToIntlCode(locale);
   const isRTL = isRTLLocale(locale);
@@ -97,11 +168,17 @@ export function formatCurrencyRTL(
 }
 
 /** Get currency symbol correctly positioned for locales */
-export function getCurrencySymbol(currency: string = "USD", locale: string = "en"): string {
+export function getCurrencySymbol(
+  currency: string = "USD",
+  locale: string = "en",
+): string {
   const intlCode = localeToIntlCode(locale);
+  const code = isValidCurrencyCode(currency.toUpperCase())
+    ? currency.toUpperCase()
+    : "USD";
   const parts = new Intl.NumberFormat(intlCode, {
     style: "currency",
-    currency,
+    currency: code,
   }).formatToParts(0);
 
   const symbol = parts.find((part) => part.type === "currency")?.value || "";
@@ -114,14 +191,17 @@ export function getCurrencySymbol(currency: string = "USD", locale: string = "en
 export function formatNumber(
   value: number,
   locale: string = "en",
-  options?: Intl.NumberFormatOptions
+  options?: Intl.NumberFormatOptions,
 ): string {
   const intlCode = localeToIntlCode(locale);
   return new Intl.NumberFormat(intlCode, options).format(value);
 }
 
 /** Format compact number (e.g., "9,300+" → "9.3K" in some locales) */
-export function formatCompactNumber(value: number, locale: string = "en"): string {
+export function formatCompactNumber(
+  value: number,
+  locale: string = "en",
+): string {
   const intlCode = localeToIntlCode(locale);
   return new Intl.NumberFormat(intlCode, {
     notation: "compact",
@@ -134,7 +214,7 @@ export function formatCompactNumber(value: number, locale: string = "en"): strin
 export function formatPercentage(
   value: number,
   locale: string = "en",
-  fractionDigits: number = 1
+  fractionDigits: number = 1,
 ): string {
   const intlCode = localeToIntlCode(locale);
   return new Intl.NumberFormat(intlCode, {
@@ -147,19 +227,27 @@ export function formatPercentage(
 // ── Date Formatting ──────────────────────────────────────────────────────
 
 /** "Mar 19, 2026" — uses locale-aware date formatting */
-export function formatDate(timestamp: number, locale: string = "en"): string {
-  return new Date(timestamp * 1000).toLocaleDateString(localeToIntlCode(locale), {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
+export function formatDate(
+  timestamp: number,
+  locale: string = "en",
+  timeZone?: string,
+): string {
+  return new Date(timestamp * 1000).toLocaleDateString(
+    localeToIntlCode(locale),
+    {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      ...(timeZone ? { timeZone } : {}),
+    },
+  );
 }
 
 /** Format date with locale support */
 export function formatLocalDate(
   date: Date | number,
   locale: string = "en",
-  options?: Intl.DateTimeFormatOptions
+  options?: Intl.DateTimeFormatOptions,
 ): string {
   const dateObj = typeof date === "number" ? new Date(date * 1000) : date;
   const intlCode = localeToIntlCode(locale);
@@ -170,7 +258,7 @@ export function formatLocalDate(
 export function formatLocalTime(
   date: Date | number,
   locale: string = "en",
-  options?: Intl.DateTimeFormatOptions
+  options?: Intl.DateTimeFormatOptions,
 ): string {
   const dateObj = typeof date === "number" ? new Date(date * 1000) : date;
   const intlCode = localeToIntlCode(locale);
@@ -178,10 +266,15 @@ export function formatLocalTime(
 }
 
 /** Full locale-aware datetime string */
-export function formatDateTime(timestamp: number, locale: string = "en"): string {
+export function formatDateTime(
+  timestamp: number,
+  locale: string = "en",
+  timeZone?: string,
+): string {
   return new Date(timestamp * 1000).toLocaleString(localeToIntlCode(locale), {
     dateStyle: "medium",
     timeStyle: "short",
+    ...(timeZone ? { timeZone } : {}),
   });
 }
 
@@ -189,15 +282,21 @@ export function formatDateTime(timestamp: number, locale: string = "en"): string
 export function formatLocalDateTime(
   date: Date | number,
   locale: string = "en",
-  options?: Intl.DateTimeFormatOptions
+  options?: Intl.DateTimeFormatOptions,
 ): string {
   const dateObj = typeof date === "number" ? new Date(date * 1000) : date;
   const intlCode = localeToIntlCode(locale);
   return dateObj.toLocaleString(intlCode, options);
 }
 
-/** "5d 3h 22m" or "Ended" — caller should use i18n for the "Ended" string */
-export function formatTimeLeft(deadline: number): string {
+/**
+ * "5d 3h 22m" or "Ended" — caller should use i18n for the "Ended" string.
+ *
+ * The optional `timeZone` is accepted for API symmetry with the other date
+ * helpers; the remaining-time calculation is timezone-independent.
+ */
+export function formatTimeLeft(deadline: number, timeZone?: string): string {
+  void timeZone;
   const diff = deadline * 1000 - Date.now();
   if (diff <= 0) return "Ended";
   const d = Math.floor(diff / 86_400_000);
@@ -213,14 +312,19 @@ export function formatTimeLeft(deadline: number): string {
 /** Format relative time (e.g., "2 days ago") */
 export function formatRelativeTime(
   pastDate: Date | number,
-  locale: string = "en"
+  locale: string = "en",
+  timeZone?: string,
 ): string {
   const intlCode = localeToIntlCode(locale);
   const now = new Date();
-  const date = typeof pastDate === "number" ? new Date(pastDate * 1000) : pastDate;
+  const date =
+    typeof pastDate === "number" ? new Date(pastDate * 1000) : pastDate;
   const seconds = Math.floor((now.getTime() - date.getTime()) / 1000);
 
-  const rtf = new Intl.RelativeTimeFormat(intlCode, { numeric: "auto" });
+  const rtf = new Intl.RelativeTimeFormat(intlCode, {
+    numeric: "auto",
+    ...(timeZone ? { timeZone } : {}),
+  });
 
   if (seconds < 60) return rtf.format(-seconds, "second");
   if (seconds < 3600) return rtf.format(-Math.floor(seconds / 60), "minute");
@@ -234,21 +338,40 @@ export function formatRelativeTime(
 /** Get list format for items (e.g., "a, b, and c") */
 export function formatList(items: string[], locale: string = "en"): string {
   const intlCode = localeToIntlCode(locale);
-  const formatter = new Intl.ListFormat(intlCode, { style: "long", type: "conjunction" });
+  const formatter = new Intl.ListFormat(intlCode, {
+    style: "long",
+    type: "conjunction",
+  });
   return formatter.format(items);
 }
 
 /** Format as short list (e.g., "a, b, c") */
-export function formatListShort(items: string[], locale: string = "en"): string {
+export function formatListShort(
+  items: string[],
+  locale: string = "en",
+): string {
   const intlCode = localeToIntlCode(locale);
-  const formatter = new Intl.ListFormat(intlCode, { style: "short", type: "conjunction" });
+  const formatter = new Intl.ListFormat(intlCode, {
+    style: "short",
+    type: "conjunction",
+  });
   return formatter.format(items);
 }
 
 // ── Address Formatting ───────────────────────────────────────────────────
 
-/** "GABCD...WXYZ" */
-export function formatAddress(address: string): string {
-  if (address.length <= 10) return address;
-  return `${address.slice(0, 5)}...${address.slice(-4)}`;
+/**
+ * Truncate a Stellar address for display.
+ *
+ * @example
+ * formatAddress("GABCDEFGHIJKLMNOPQRSTUVWXYZ") // "GABCD...WXYZ"
+ * formatAddress("GABCDEFGHIJKLMNOPQRSTUVWXYZ", 6, 4) // "GABCDE...WXYZ"
+ */
+export function formatAddress(
+  address: string,
+  start: number = 5,
+  end: number = 4,
+): string {
+  if (address.length <= start + end) return address;
+  return `${address.slice(0, start)}...${address.slice(-end)}`;
 }

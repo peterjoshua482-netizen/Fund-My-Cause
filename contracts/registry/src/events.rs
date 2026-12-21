@@ -1,26 +1,31 @@
-//! Typed event payloads for the registry contract.
+//! Registry event helpers.
 //!
-//! Follows the shared convention documented in `common::events` (issue
-//! #924): topic = `("registry", event_name)`, named fields (never raw
-//! tuples), identifying fields first, `schema_version` last.
-use soroban_sdk::{contracttype, Address};
+//! All event emission goes through [`common::EventEmitter`] so that the
+//! registry shares the same topic constants and routing infrastructure used
+//! by the crowdfund and achievements contracts. Off-chain consumers (indexer,
+//! webhooks) can parse registry events through the same code path.
 
-/// Topic: `("registry", "initialized")`
-#[derive(Clone)]
-#[contracttype]
-pub struct EventInitialized {
-    pub admin: Address,
-    pub schema_version: u32,
-}
+use common::{topics, EventEmitter};
 
-/// Topic: `("registry", "registered")`
-///
-/// Emitted from `register`, `register_with_category`, and
-/// `register_with_status` — the same event shape regardless of which entry
-/// point added the campaign to the global list.
-#[derive(Clone)]
-#[contracttype]
-pub struct EventRegistered {
-    pub campaign_id: Address,
-    pub schema_version: u32,
+/// Thin wrappers over `common::EventEmitter` for registry-specific events.
+pub(crate) struct RegistryEvents;
+
+impl RegistryEvents {
+    /// Emit `reg_init` — registry was initialised with a new admin.
+    pub(crate) fn initialized(env: &soroban_sdk::Env, admin: soroban_sdk::Address) {
+        EventEmitter::registry_initialized(env, admin);
+    }
+
+    /// Emit `reg_proj` — a campaign was added to the global registry list.
+    ///
+    /// Uses `topics::REGISTRY_PROJECT_REGISTERED` so the indexer can handle
+    /// campaign registration events alongside project events via the same
+    /// topic filter.
+    pub(crate) fn campaign_registered(env: &soroban_sdk::Env, campaign_id: soroban_sdk::Address) {
+        EventEmitter::emit(
+            env,
+            topics::REGISTRY_PROJECT_REGISTERED,
+            (campaign_id, env.ledger().timestamp()),
+        );
+    }
 }

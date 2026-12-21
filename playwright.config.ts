@@ -4,6 +4,8 @@ export default defineConfig({
   testDir: "./e2e",
   fullyParallel: true,
   retries: process.env.CI ? 2 : 0,
+  // Keep CI resource contention from making browser tests timing-sensitive.
+  workers: process.env.CI ? 2 : undefined,
   // Fail fast in CI if tests fail on any browser
   maxFailures: process.env.CI ? 5 : undefined,
   // Reporter configuration for better cross-browser visibility
@@ -51,8 +53,12 @@ export default defineConfig({
           },
         },
       },
-      // Visual regression is Chromium-only to keep snapshots consistent
-      testIgnore: "**/visual-regression.spec.ts",
+      // Visual regression suites are Chromium-only to keep snapshots consistent
+      // across CI machines (font rendering varies between Firefox and Chrome).
+      testIgnore: [
+        "**/visual-regression.spec.ts",
+        "**/components-visual-regression.spec.ts",
+      ],
     },
     {
       name: "webkit",
@@ -62,13 +68,18 @@ export default defineConfig({
         actionTimeout: 20_000,
         navigationTimeout: 40_000,
       },
-      testIgnore: "**/visual-regression.spec.ts",
+      // Same rationale as Firefox above.
+      testIgnore: [
+        "**/visual-regression.spec.ts",
+        "**/components-visual-regression.spec.ts",
+      ],
     },
   ],
   webServer: {
     command: "npm run dev --workspace=apps/interface",
     url: "http://localhost:3000",
     reuseExistingServer: !process.env.CI,
+    env: { NEXT_PUBLIC_MSW_ENABLED: "true" },
     timeout: 120_000,
   },
 });

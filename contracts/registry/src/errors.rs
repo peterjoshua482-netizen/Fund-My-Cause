@@ -53,3 +53,72 @@ pub enum ContractError {
     /// Returned instead of silently ignoring duplicate registrations.
     AlreadyRegistered = 5,
 }
+
+impl From<common::CommonError> for ContractError {
+    /// Folds the shared [`common::CommonError`] variants into this contract's
+    /// error space, preserving stable on-chain discriminants.
+    ///
+    /// | `CommonError` variant   | Maps to                           |
+    /// |-------------------------|-----------------------------------|
+    /// | `Unauthorized`          | `ContractError::Unauthorized` (3) |
+    /// | `NotFound`              | `ContractError::NotFound` (4)     |
+    /// | `AlreadyInitialized`    | `ContractError::AlreadyInitialized` (1) |
+    /// | `AlreadyExists`         | `ContractError::AlreadyRegistered` (5) |
+    /// | `InvalidInput`          | `ContractError::Unauthorized` (3) — closest available generic |
+    /// | `NotInitialized`        | `ContractError::NotInitialized` (2) |
+    fn from(err: common::CommonError) -> Self {
+        match err {
+            common::CommonError::Unauthorized => ContractError::Unauthorized,
+            common::CommonError::NotFound => ContractError::NotFound,
+            common::CommonError::AlreadyInitialized => ContractError::AlreadyInitialized,
+            common::CommonError::AlreadyExists => ContractError::AlreadyRegistered,
+            // No exact match for InvalidInput in the registry error set;
+            // Unauthorized is the closest generic catch-all.
+            common::CommonError::InvalidInput => ContractError::Unauthorized,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ContractError;
+    use common::CommonError;
+
+    /// Every shared `CommonError` variant folds into a stable registry variant;
+    /// on-chain codes must not change (#1705).
+    #[test]
+    fn common_errors_map_to_expected_variants() {
+        assert_eq!(
+            ContractError::from(CommonError::Unauthorized),
+            ContractError::Unauthorized
+        );
+        assert_eq!(
+            ContractError::from(CommonError::NotFound),
+            ContractError::NotFound
+        );
+        assert_eq!(
+            ContractError::from(CommonError::AlreadyInitialized),
+            ContractError::AlreadyInitialized
+        );
+        assert_eq!(
+            ContractError::from(CommonError::AlreadyExists),
+            ContractError::AlreadyRegistered
+        );
+        assert_eq!(
+            ContractError::from(CommonError::InvalidInput),
+            ContractError::Unauthorized
+        );
+        assert_eq!(
+            ContractError::from(CommonError::NotInitialized),
+            ContractError::NotInitialized
+        );
+        assert_eq!(
+            ContractError::from(CommonError::Paused),
+            ContractError::Unauthorized
+        );
+        assert_eq!(
+            ContractError::from(CommonError::Overflow),
+            ContractError::Unauthorized
+        );
+    }
+}

@@ -1,6 +1,6 @@
-import { GraphQLError } from "graphql";
-import type { AuthService } from "../services/auth.js";
+import type { GraphQLResolveInfo } from "graphql";
 import type { Context } from "../types.js";
+import { AppError } from "../errors/AppError.js";
 
 /**
  * GraphQL middleware that enforces authentication on protected resolvers.
@@ -22,12 +22,7 @@ import type { Context } from "../types.js";
  */
 export function requireAuth(context: Context): void {
   if (!context.user || !context.user.isAuthenticated) {
-    throw new GraphQLError("Authentication required", {
-      extensions: {
-        code: "UNAUTHENTICATED",
-        http: { status: 401 },
-      },
-    });
+    throw new AppError("Authentication required", { code: "UNAUTHENTICATED" });
   }
 }
 
@@ -46,13 +41,13 @@ export function withAuth<TParent, TArgs, TReturn>(
     parent: TParent,
     args: TArgs,
     context: Context,
-    info: any,
+    info: GraphQLResolveInfo,
   ) => Promise<TReturn> | TReturn,
 ): (
   parent: TParent,
   args: TArgs,
   context: Context,
-  info: any,
+  info: GraphQLResolveInfo,
 ) => Promise<TReturn> {
   return async (parent, args, context, info) => {
     requireAuth(context);

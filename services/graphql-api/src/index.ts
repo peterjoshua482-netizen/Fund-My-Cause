@@ -2,24 +2,30 @@ import express from "express";
 import cors from "cors";
 import { createServer } from "http";
 import { WebSocketServer } from "ws";
-import { useServer } from "graphql-ws/lib/use/ws";
+// Aliased so the `use*` name is not mistaken for a React hook call (react-hooks lint).
+import { useServer as attachWsSchema } from "graphql-ws/lib/use/ws";
 import { ApolloServer } from "@apollo/server";
-import { expressMiddleware } from "@apollo/server/express4";
+import { expressMiddleware } from "@as-integrations/express4";
 import { makeExecutableSchema } from "@graphql-tools/schema";
+import { parse } from "graphql";
 import { createRedisClient } from "./redis.js";
 import { CacheService } from "./services/cache.js";
 import { ContractService } from "./services/contract.js";
-import { createDataLoaders } from "./services/dataloader.js";
+import { createServices } from "./container.js";
+import { readEnv } from "./config/env.js";
 import { getPubSub } from "./services/pubsub.js";
-import { AuthService } from "./services/auth.js";
-import { RateLimiterService } from "./services/rate-limiter.js";
 import { typeDefs } from "./schema.js";
 import { resolvers } from "./resolvers.js";
 import { logger, requestLogger } from "./logger.js";
 import { resolveTraceId, TRACE_ID_HEADER } from "@fund-my-cause/shared-utils";
-import type { Context } from "./types.js";
+import { requestIdMiddleware } from "./middleware/request-id.js";
+import { securityHeaders } from "./middleware/security-headers.js";
+import { armForcedExit, SHUTDOWN_TIMEOUT_MS } from "./shutdown.js";
+import type { AuthenticatedUser, Context } from "./types.js";
 
-const PORT = process.env.GRAPHQL_PORT ? parseInt(process.env.GRAPHQL_PORT) : 4000;
+const PORT = process.env.GRAPHQL_PORT
+  ? parseInt(process.env.GRAPHQL_PORT)
+  : 4000;
 const NODE_ENV = process.env.NODE_ENV || "development";
 const RPC_URL = process.env.RPC_URL || "https://soroban-testnet.stellar.org";
 const CONTRACT_NETWORK = process.env.CONTRACT_NETWORK || "testnet";
@@ -28,7 +34,9 @@ const JWT_SECRET = process.env.JWT_SECRET;
 
 // Validate JWT_SECRET at startup
 if (!JWT_SECRET || JWT_SECRET.trim() === "") {
-  logger.fatal("JWT_SECRET environment variable is required and must not be empty");
+  logger.fatal(
+    "JWT_SECRET environment variable is required and must not be empty",
+  );
   process.exit(1);
 }
 
@@ -40,12 +48,16 @@ const knownDefaults = [
 
 // Check for known defaults before length check
 if (knownDefaults.includes(JWT_SECRET)) {
-  logger.fatal("JWT_SECRET appears to be a default/example value and must be changed");
+  logger.fatal(
+    "JWT_SECRET appears to be a default/example value and must be changed",
+  );
   process.exit(1);
 }
 
 if (JWT_SECRET.length < 32) {
-  logger.fatal("JWT_SECRET must be at least 32 characters for secure operation");
+  logger.fatal(
+    "JWT_SECRET must be at least 32 characters for secure operation",
+  );
   process.exit(1);
 }
 
@@ -75,10 +87,15 @@ async function startServer() {
           : "Test SDF Network ; September 2015",
       registryContractId: REGISTRY_CONTRACT_ID || undefined,
     });
-    const dataLoaders = createDataLoaders(contractService);
     const pubsub = getPubSub();
-    const authService = new AuthService(VALIDATED_JWT_SECRET);
-    const rateLimiter = new RateLimiterService(redis);
+    const env = readEnv();
+    const { dataLoaders, authService, rateLimiter, queryCostAnalyzer } =
+      createServices({
+        contractService,
+        redis,
+        jwtSecret: VALIDATED_JWT_SECRET,
+        queryCost: { maxCost: env.queryCostMax, maxDepth: env.queryDepthMax },
+      });
 
     logger.info("Services initialized");
 
@@ -97,7 +114,11 @@ async function startServer() {
     };
 
     app.use(cors(corsOptions));
+    app.use(securityHeaders);
     app.use(express.json({ limit: "10mb" }));
+    // Request-ID middleware must run before any handler that logs so every
+    // log line emitted for a request carries its trace_id.
+    app.use(requestIdMiddleware);
 
     // Health check endpoint
     app.get("/health", (req, res) => {
@@ -170,6 +191,10 @@ async function startServer() {
 
     // Metrics endpoint
     app.get("/metrics", async (req, res) => {
+      const traceId = resolveTraceId(
+        req.headers as Record<string, string | string[] | undefined>,
+      );
+      const log = requestLogger(traceId);
       try {
         const cacheStats = await cacheService.getStats();
         res.json({
@@ -178,6 +203,7 @@ async function startServer() {
           environment: NODE_ENV,
         });
       } catch (error) {
+        log.error({ err: error }, "Failed to get metrics");
         res.status(500).json({ error: "Failed to get metrics" });
       }
     });
@@ -208,9 +234,43 @@ async function startServer() {
     logger.info("Apollo Server started");
 
     // Setup WebSocket server for subscriptions
-    const wsServer = new WebSocketServer({ server: httpServer, path: "/graphql" });
-    useServer({ schema }, wsServer);
+    const wsServer = new WebSocketServer({
+      server: httpServer,
+      path: "/graphql",
+    });
+    attachWsSchema({ schema }, wsServer);
     logger.info("WebSocket server configured");
+
+    // Query cost validation middleware
+    const validateQueryCost = (
+      req: express.Request,
+      _res: express.Response,
+      next: express.NextFunction,
+    ) => {
+      if (req.method === "POST" && req.body) {
+        const { query } = req.body;
+        if (query && typeof query === "string") {
+          try {
+            const document = parse(query);
+            queryCostAnalyzer.validateQueryCost(document);
+          } catch (error: unknown) {
+            const traceId = resolveTraceId(
+              req.headers as Record<string, string | string[] | undefined>,
+            );
+            requestLogger(traceId).warn(
+              { err: error instanceof Error ? error.message : String(error) },
+              "Query cost validation failed",
+            );
+            // Don't block the request, just log it. The query will be processed.
+            // In production, you might want to return an error here:
+            // return res.status(400).json({ error: error.message });
+          }
+        }
+      }
+      next();
+    };
+
+    app.use("/graphql", validateQueryCost);
 
     // Apply Apollo middleware
     app.post(
@@ -236,7 +296,7 @@ async function startServer() {
             await rateLimiter.checkIpLimit(ip);
 
             // Extract and verify JWT token
-            let user: any = undefined;
+            let user: AuthenticatedUser | undefined = undefined;
             const authHeader = req.headers.authorization;
             if (authHeader) {
               const token = authService.extractTokenFromHeader(authHeader);
@@ -268,14 +328,16 @@ async function startServer() {
               traceId,
               log,
               rateLimiter,
+              queryCostAnalyzer,
             } as Context;
-          } catch (error: any) {
+          } catch (error: unknown) {
             log.error(
               { err: error, ip: req.ip || "unknown" },
               "Context build error",
             );
-            if (error.retryAfter) {
-              res.set("Retry-After", error.retryAfter.toString());
+            const retryAfter = (error as { retryAfter?: unknown }).retryAfter;
+            if (retryAfter) {
+              res.set("Retry-After", String(retryAfter));
             }
             throw error;
           }
@@ -286,23 +348,29 @@ async function startServer() {
     // Error handling middleware
     app.use(
       (
-        err: any,
+        err: unknown,
         req: express.Request,
         res: express.Response,
         _next: express.NextFunction,
       ) => {
-        logger.error({ err }, "Unhandled request error");
+        const traceId = resolveTraceId(
+          req.headers as Record<string, string | string[] | undefined>,
+        );
+        requestLogger(traceId).error({ err }, "Unhandled request error");
 
-        if (err.message?.includes("rate limit")) {
+        const httpErr = err as { message?: string; retryAfter?: number };
+        if (httpErr.message?.includes("rate limit")) {
           return res.status(429).json({
-            error: err.message,
-            retryAfter: err.retryAfter || 60,
+            error: httpErr.message,
+            retryAfter: httpErr.retryAfter || 60,
           });
         }
 
         res.status(500).json({
           error:
-            NODE_ENV === "production" ? "Internal server error" : err.message,
+            NODE_ENV === "production"
+              ? "Internal server error"
+              : httpErr.message,
         });
       },
     );
@@ -328,7 +396,11 @@ async function startServer() {
     const signals = ["SIGTERM", "SIGINT"] as const;
     signals.forEach((signal) => {
       process.on(signal, async () => {
-        logger.info({ signal }, "Shutdown signal received, stopping gracefully");
+        armForcedExit(SHUTDOWN_TIMEOUT_MS);
+        logger.info(
+          { signal },
+          "Shutdown signal received, stopping gracefully",
+        );
         await apolloServer.stop();
         await pubsub.close();
         httpServer.close(() => {

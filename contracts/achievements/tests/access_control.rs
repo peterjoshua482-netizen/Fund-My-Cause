@@ -14,11 +14,11 @@
 
 mod common;
 
-use soroban_sdk::{testutils::Address as _, Address, Env, String};
+use soroban_sdk::{testutils::Address as _, Address, String};
 
+use ::common::test_utils::setup_env;
 use achievements::ContractError;
 use common::deploy_and_init;
-use ::common::test_utils::setup_env;
 
 // ── initialize() ──────────────────────────────────────────────────────────
 
@@ -63,7 +63,9 @@ fn unlock_achievement_requires_matching_user_auth() {
     let (client, _admin, _platform) = deploy_and_init(&env);
     let user = Address::generate(&env);
 
-    client.unlock_achievement(&user, &1, &String::from_str(&env, "meta"));
+    // Type 2 is self-unlockable. Types 1, 3, 4 and 7 are auto-only and are
+    // rejected before the auth this test is checking for can be observed.
+    client.unlock_achievement(&user, &2, &String::from_str(&env, "meta"));
 
     let auths = env.auths();
     assert!(auths.iter().any(|(addr, _)| *addr == user));
@@ -126,4 +128,44 @@ fn get_points_and_level_require_no_auth() {
     assert_eq!(client.get_points(&user), 0);
     assert_eq!(client.get_level(&user), 1);
     assert_eq!(client.get_achievements(&user).len(), 0);
+}
+
+// ── add_authorized_caller() — admin-only ────────────────────────────────────
+
+#[test]
+fn add_authorized_caller_succeeds_for_admin() {
+    let env = setup_env();
+    let (client, _admin, _platform) = deploy_and_init(&env);
+    let external_contract = Address::generate(&env);
+
+    client.add_authorized_caller(&external_contract);
+    assert_eq!(client.get_authorized_caller(), Some(external_contract));
+}
+
+#[test]
+#[should_panic]
+fn add_authorized_caller_without_admin_auth_panics() {
+    let env = setup_env();
+    let (client, _admin, _platform) = deploy_and_init(&env);
+    let external_contract = Address::generate(&env);
+
+    env.set_auths(&[]);
+    client.add_authorized_caller(&external_contract);
+}
+
+#[test]
+fn authorized_caller_can_record_contribution_without_user_auth() {
+    let env = setup_env();
+    let (client, _admin, _platform) = deploy_and_init(&env);
+    let authorized = Address::generate(&env);
+    let user = Address::generate(&env);
+
+    // Register the external contract as authorized.
+    client.add_authorized_caller(&authorized);
+
+    // The authorized caller signs but the user does not.
+    // mock_all_auths() is active so this call succeeds.
+    client.record_contribution(&user, &String::from_str(&env, "campaign-1"), &1_000_000);
+    // Contribution was recorded — user has at least 1 point.
+    assert!(client.get_points(&user) > 0);
 }

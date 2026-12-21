@@ -12,12 +12,11 @@
 //! organizing principle for this module vs. [`crate::lookup`] (read-only,
 //! no auth, no writes).
 
-use common::EVENT_SCHEMA_VERSION;
 use soroban_sdk::{Address, Env, Vec};
 
 use crate::{
-    require_initialized, CampaignStatus, ContractError, EventInitialized, EventRegistered,
-    RegDataKey, KEY_ADMIN, KEY_CAMPAIGNS,
+    events::RegistryEvents, require_initialized, CampaignStatus, ContractError, RegDataKey,
+    KEY_ADMIN, KEY_CAMPAIGNS,
 };
 
 /// See [`crate::RegistryContract::initialize`].
@@ -29,13 +28,7 @@ pub(crate) fn initialize(env: Env, admin: Address) -> Result<(), ContractError> 
     }
 
     env.storage().instance().set(&KEY_ADMIN, &admin);
-    env.events().publish(
-        ("registry", "initialized"),
-        EventInitialized {
-            admin,
-            schema_version: EVENT_SCHEMA_VERSION,
-        },
-    );
+    RegistryEvents::initialized(&env, admin);
 
     Ok(())
 }
@@ -54,13 +47,7 @@ pub(crate) fn register(env: Env, campaign_id: Address) -> Result<(), ContractErr
     if !campaigns.contains(&campaign_id) {
         campaigns.push_back(campaign_id.clone());
         env.storage().instance().set(&KEY_CAMPAIGNS, &campaigns);
-        env.events().publish(
-            ("registry", "registered"),
-            EventRegistered {
-                campaign_id,
-                schema_version: EVENT_SCHEMA_VERSION,
-            },
-        );
+        RegistryEvents::campaign_registered(&env, campaign_id);
     }
 
     Ok(())
@@ -85,13 +72,7 @@ pub(crate) fn register_with_category(
     if !campaigns.contains(&campaign_id) {
         campaigns.push_back(campaign_id.clone());
         env.storage().instance().set(&KEY_CAMPAIGNS, &campaigns);
-        env.events().publish(
-            ("registry", "registered"),
-            EventRegistered {
-                campaign_id: campaign_id.clone(),
-                schema_version: EVENT_SCHEMA_VERSION,
-            },
-        );
+        RegistryEvents::campaign_registered(&env, campaign_id.clone());
     }
 
     // ── Category-specific list ────────────────────────────────────────────
@@ -128,13 +109,7 @@ pub(crate) fn register_with_status(
     if !campaigns.contains(&campaign_id) {
         campaigns.push_back(campaign_id.clone());
         env.storage().instance().set(&KEY_CAMPAIGNS, &campaigns);
-        env.events().publish(
-            ("registry", "registered"),
-            EventRegistered {
-                campaign_id: campaign_id.clone(),
-                schema_version: EVENT_SCHEMA_VERSION,
-            },
-        );
+        RegistryEvents::campaign_registered(&env, campaign_id.clone());
     }
 
     let status_key = RegDataKey::StatusList(status as u32);
@@ -161,14 +136,13 @@ pub(crate) fn update_status(
 ) -> Result<(), ContractError> {
     require_initialized(&env)?;
 
-    let admin: Address = env
-        .storage()
-        .instance()
-        .get(&KEY_ADMIN)
-        .ok_or(ContractError::NotInitialized)?;
-    admin.require_auth();
+    // Issue #1147: use the shared AccessControl helper instead of an inline
+    // "read KEY_ADMIN → require_role_auth" pattern. Behaviour is identical:
+    // loads the stored admin address and calls require_auth() on it.
+    common::AccessControl::require_stored_auth(&env, &KEY_ADMIN)
+        .map_err(|_| ContractError::Unauthorized)?;
 
-    // Guard: campaign must already be registered globally
+    // Guard: campaign must already be registered globally.
     let campaigns: Vec<Address> = env
         .storage()
         .instance()
@@ -178,7 +152,7 @@ pub(crate) fn update_status(
         return Err(ContractError::NotFound);
     }
 
-    // Remove from old status list
+    // Remove from old status list.
     let old_key = RegDataKey::StatusList(old_status as u32);
     let old_list: Vec<Address> = env
         .storage()
@@ -194,7 +168,7 @@ pub(crate) fn update_status(
     }
     env.storage().instance().set(&old_key, &filtered_old);
 
-    // Add to new status list
+    // Add to new status list.
     let new_key = RegDataKey::StatusList(new_status as u32);
     let mut new_list: Vec<Address> = env
         .storage()

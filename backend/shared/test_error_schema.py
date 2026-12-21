@@ -1,0 +1,263 @@
+"""
+Tests for the shared error-response schema.
+
+Verifies that:
+1. All error factory functions return the canonical envelope shape.
+2. HTTP status codes are correct for each factory.
+3. Optional detail field is included only when provided.
+4. Error codes are standardized across all services.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from error_schema import (
+    AppError,
+    BadRequestError,
+    ErrorCode,
+    ErrorDetail,
+    ErrorEnvelope,
+    InternalErrorError,
+    NotFoundError,
+    ServiceUnavailableError,
+    UnprocessableEntityError,
+    bad_request,
+    internal_error,
+    not_found,
+    service_unavailable,
+    unprocessable_entity,
+)
+from fastapi.responses import JSONResponse
+
+
+class TestErrorEnvelopeShape:
+    """Every error response must have the standard envelope."""
+
+    def _parse_response(self, response: JSONResponse) -> dict:
+        return json.loads(response.body)
+
+    def test_bad_request_status_and_code(self):
+        resp = bad_request("test bad request")
+        assert resp.status_code == 400
+        data = self._parse_response(resp)
+        assert data["error"]["code"] == ErrorCode.BAD_REQUEST
+        assert data["error"]["message"] == "test bad request"
+
+    def test_not_found_status_and_code(self):
+        resp = not_found("test not found")
+        assert resp.status_code == 404
+        data = self._parse_response(resp)
+        assert data["error"]["code"] == ErrorCode.NOT_FOUND
+
+    def test_unprocessable_entity_status_and_code(self):
+        resp = unprocessable_entity("test unprocessable entity")
+        assert resp.status_code == 422
+        data = self._parse_response(resp)
+        assert data["error"]["code"] == ErrorCode.UNPROCESSABLE_ENTITY
+
+    def test_internal_error_status_and_code(self):
+        resp = internal_error("test internal error")
+        assert resp.status_code == 500
+        data = self._parse_response(resp)
+        assert data["error"]["code"] == ErrorCode.INTERNAL_ERROR
+
+    def test_service_unavailable_status_and_code(self):
+        resp = service_unavailable("test unavailable")
+        assert resp.status_code == 503
+        data = self._parse_response(resp)
+        assert data["error"]["code"] == ErrorCode.SERVICE_UNAVAILABLE
+
+    def test_detail_included_when_provided(self):
+        resp = bad_request("param out of range", detail="limit must be 1–20")
+        data = self._parse_response(resp)
+        assert data["error"]["detail"] == "limit must be 1–20"
+
+    def test_detail_omitted_when_not_provided(self):
+        resp = bad_request("param out of range")
+        data = self._parse_response(resp)
+        assert "detail" not in data["error"]
+
+    def test_detail_omitted_when_none(self):
+        resp = internal_error("oops", detail=None)
+        data = self._parse_response(resp)
+        assert "detail" not in data["error"]
+
+    def test_message_is_preserved(self):
+        msg = "custom descriptive message"
+        resp = not_found(msg)
+        data = self._parse_response(resp)
+        assert data["error"]["message"] == msg
+
+    def test_error_key_always_present(self):
+        resp = bad_request("test")
+        data = self._parse_response(resp)
+        assert "error" in data
+        assert isinstance(data["error"], dict)
+
+
+class TestErrorEnvelopeDataclass:
+    def test_to_dict_without_detail(self):
+        env = ErrorEnvelope(error=ErrorDetail(code="BAD_REQUEST", message="bad"))
+        d = env.to_dict()
+        assert d == {"error": {"code": "BAD_REQUEST", "message": "bad"}}
+        assert "detail" not in d["error"]
+
+    def test_to_dict_with_detail(self):
+        env = ErrorEnvelope(error=ErrorDetail(code="NOT_FOUND", message="not found", detail="id=42"))
+        d = env.to_dict()
+        assert d["error"]["detail"] == "id=42"
+        assert d["error"]["code"] == "NOT_FOUND"
+        assert d["error"]["message"] == "not found"
+
+    def test_error_detail_construction(self):
+        detail = ErrorDetail(code="TEST_CODE", message="test msg", detail="extra")
+        assert detail.code == "TEST_CODE"
+        assert detail.message == "test msg"
+        assert detail.detail == "extra"
+
+    def test_error_detail_without_optional_detail(self):
+        detail = ErrorDetail(code="TEST_CODE", message="test msg")
+        assert detail.detail is None
+
+
+class TestErrorCodeConstants:
+    def test_all_expected_codes_exist(self):
+        assert ErrorCode.BAD_REQUEST == "BAD_REQUEST"
+        assert ErrorCode.NOT_FOUND == "NOT_FOUND"
+        assert ErrorCode.UNPROCESSABLE_ENTITY == "UNPROCESSABLE_ENTITY"
+        assert ErrorCode.INTERNAL_ERROR == "INTERNAL_ERROR"
+        assert ErrorCode.SERVICE_UNAVAILABLE == "SERVICE_UNAVAILABLE"
+
+    def test_code_values_are_screaming_snake_case(self):
+        for code in [
+            ErrorCode.BAD_REQUEST,
+            ErrorCode.NOT_FOUND,
+            ErrorCode.UNPROCESSABLE_ENTITY,
+            ErrorCode.INTERNAL_ERROR,
+            ErrorCode.SERVICE_UNAVAILABLE,
+        ]:
+            assert code.isupper()
+            assert " " not in code
+
+
+class TestCentralErrorClasses:
+    """Central error classes must map to the correct status and envelope."""
+
+    @pytest.mark.parametrize(
+        "error_cls,expected_status,expected_code",
+        [
+            (BadRequestError, 400, ErrorCode.BAD_REQUEST),
+            (NotFoundError, 404, ErrorCode.NOT_FOUND),
+            (UnprocessableEntityError, 422, ErrorCode.UNPROCESSABLE_ENTITY),
+            (InternalErrorError, 500, ErrorCode.INTERNAL_ERROR),
+            (ServiceUnavailableError, 503, ErrorCode.SERVICE_UNAVAILABLE),
+        ],
+    )
+    def test_error_class_status_and_code(self, error_cls, expected_status, expected_code):
+        err = error_cls("something went wrong")
+        assert isinstance(err, AppError)
+        assert err.status_code == expected_status
+        assert err.code == expected_code
+        assert err.message == "something went wrong"
+
+    @pytest.mark.parametrize(
+        "error_cls,expected_status,expected_code",
+        [
+            (BadRequestError, 400, ErrorCode.BAD_REQUEST),
+            (NotFoundError, 404, ErrorCode.NOT_FOUND),
+            (UnprocessableEntityError, 422, ErrorCode.UNPROCESSABLE_ENTITY),
+            (InternalErrorError, 500, ErrorCode.INTERNAL_ERROR),
+            (ServiceUnavailableError, 503, ErrorCode.SERVICE_UNAVAILABLE),
+        ],
+    )
+    def test_error_class_to_response(self, error_cls, expected_status, expected_code):
+        err = error_cls("something went wrong", detail="extra context")
+        resp = err.to_response()
+        assert resp.status_code == expected_status
+        data = json.loads(resp.body)
+        assert data["error"]["code"] == expected_code
+        assert data["error"]["message"] == "something went wrong"
+        assert data["error"]["detail"] == "extra context"
+
+    def test_error_class_detail_omitted_when_none(self):
+        resp = BadRequestError("bad").to_response()
+        data = json.loads(resp.body)
+        assert "detail" not in data["error"]
+
+    def test_app_error_is_exception(self):
+        with pytest.raises(AppError):
+            raise NotFoundError("missing")
+
+
+class TestErrorHandlerMiddleware:
+    """The single error-handling middleware must produce the envelope."""
+
+    def _make_app(self):
+        from error_schema import install_error_handlers
+        from fastapi import FastAPI
+
+        app = FastAPI()
+        install_error_handlers(app)
+
+        @app.get("/raise-app-error")
+        async def _raise_app_error():
+            raise NotFoundError("resource missing", detail="id=7")
+
+        @app.get("/raise-unhandled")
+        async def _raise_unhandled():
+            raise RuntimeError("boom")
+
+        @app.get("/ok")
+        async def _ok():
+            return {"status": "ok"}
+
+        return app
+
+    def test_app_error_maps_to_status_and_envelope(self):
+        from fastapi.testclient import TestClient
+
+        client = TestClient(self._make_app(), raise_server_exceptions=False)
+        resp = client.get("/raise-app-error")
+        assert resp.status_code == 404
+        data = resp.json()
+        assert data["error"]["code"] == ErrorCode.NOT_FOUND
+        assert data["error"]["message"] == "resource missing"
+        assert data["error"]["detail"] == "id=7"
+
+    def test_unhandled_exception_produces_500_envelope(self):
+        from fastapi.testclient import TestClient
+
+        client = TestClient(self._make_app(), raise_server_exceptions=False)
+        resp = client.get("/raise-unhandled")
+        assert resp.status_code == 500
+        data = resp.json()
+        assert data["error"]["code"] == ErrorCode.INTERNAL_ERROR
+        assert "error" in data
+        assert isinstance(data["error"]["message"], str)
+
+    def test_http_exception_uses_the_shared_error_envelope(self):
+        """The shared HTTP exception mapping contract has a canonical envelope."""
+        response = not_found("missing resource")
+        assert response.status_code == 404
+        assert json.loads(response.body) == {
+            "error": {"code": ErrorCode.NOT_FOUND, "message": "missing resource"}
+        }
+
+    def test_validation_exception_uses_shared_error_schema(self):
+        """Validation failures use the same envelope and stable 422 code."""
+        response = unprocessable_entity("Request validation failed", detail="value must be an integer")
+        assert response.status_code == 422
+        data = json.loads(response.body)
+        assert set(data) == {"error"}
+        assert data["error"]["code"] == ErrorCode.UNPROCESSABLE_ENTITY
+        assert isinstance(data["error"]["message"], str)
+
+    def test_successful_request_unaffected(self):
+        from fastapi.testclient import TestClient
+
+        client = TestClient(self._make_app(), raise_server_exceptions=False)
+        resp = client.get("/ok")
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "ok"}

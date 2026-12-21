@@ -7,15 +7,25 @@ publish = false
 [dependencies]
 crowdfund    = { path = "../crowdfund" }
 achievements = { path = "../achievements" }
-soroban-sdk  = { version = "25.3.0", features = ["testutils"] }
+qf           = { path = "../qf" }
+registry     = { path = "../registry" }
+soroban-sdk  = { workspace = true, features = ["testutils"] }
 
 [dev-dependencies]
-criterion = "0.5"
+criterion = { workspace = true }
 
 [[bench]]
 name = "contract_benchmarks"
 harness = false
 
 [[bench]]
+name = "registry_benchmarks"
+harness = false
+
+[[bench]]
 name = "achievements_benchmarks"
+harness = false
+
+[[bench]]
+name = "qf_benchmarks"
 harness = false

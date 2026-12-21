@@ -4,20 +4,20 @@ on:
   push:
     branches: [main, develop]
     paths:
-      - 'apps/interface/**'
-      - 'apps/components-lib/**'
-      - 'packages/types/**'
-      - 'package.json'
-      - 'package-lock.json'
-      - '.github/workflows/frontend_ci.yml'
+      - "apps/interface/**"
+      - "apps/components-lib/**"
+      - "packages/types/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/frontend_ci.yml"
   pull_request:
     branches: [main, develop]
     paths:
-      - 'apps/interface/**'
-      - 'apps/components-lib/**'
-      - 'packages/types/**'
-      - 'package.json'
-      - 'package-lock.json'
+      - "apps/interface/**"
+      - "apps/components-lib/**"
+      - "packages/types/**"
+      - "package.json"
+      - "package-lock.json"
 
 jobs:
   lint:
@@ -44,12 +44,30 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Build @fund-my-cause/sdk
+        working-directory: sdks/js
+        run: npm run build
+
       - name: Check for duplicate route trees
         working-directory: apps/interface
         run: npm run check:routes
 
       - name: Lint (root)
         run: npm run lint
+
+      - name: Check import aliases (#1763)
+        run: npm run lint:imports
+
+      - name: Check length/complexity ratchet (#1952)
+        run: npm run lint:ratchet
+      - name: Check e2e skips reference an issue (#1925)
+        run: npm run lint:e2e-skips
+
+      - name: Test code-quality tooling (#1764)
+        run: npm run test:quality
+
+      - name: Custom ESLint rules across workspaces (#1948)
+        run: npm run lint:custom-rules
 
       - name: Lint (apps/interface)
         working-directory: apps/interface
@@ -83,13 +101,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Build @fund-my-cause/sdk
+        working-directory: sdks/js
+        run: npm run build
+
       - name: Typecheck (apps/interface)
         working-directory: apps/interface
-        run: npx tsc --noEmit
+        run: npm run typecheck
 
       - name: Typecheck (apps/components-lib)
         working-directory: apps/components-lib
-        run: npx tsc --noEmit
+        run: npm run typecheck
 
   test:
     runs-on: ubuntu-latest
@@ -114,6 +136,10 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Build @fund-my-cause/sdk
+        working-directory: sdks/js
+        run: npm run build
 
       - name: Run tests (apps/interface)
         working-directory: apps/interface
@@ -150,6 +176,10 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Build @fund-my-cause/sdk
+        working-directory: sdks/js
+        run: npm run build
 
       - name: Build (apps/interface)
         working-directory: apps/interface

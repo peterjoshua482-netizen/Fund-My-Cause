@@ -13,30 +13,25 @@
 //!
 //! Each test stands alone: it creates a fresh `Env`, registers the contract,
 //! and drives it through a specific scenario.
+//!
+//! ## Issue #1918 — consolidated fixtures
+//!
+//! Shared `deploy` / `deploy_and_init` helpers have been moved to
+//! `tests/common/mod.rs`.  Local duplicates have been removed.
 
 #![cfg(test)]
+// Test harness still uses the deprecated `register_contract` /
+// `register_stellar_asset_contract` helpers; migrating them is separate work.
+#![allow(deprecated)]
+
+mod common;
 
 use soroban_sdk::{testutils::Address as _, Address, Env};
 
-use common::test_utils::setup_env;
-use registry::{CampaignStatus, ContractError, RegistryContract, RegistryContractClient};
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-/// Deploy a fresh registry contract and return its client.
-/// The contract is **not** initialised — callers must call `initialize` themselves.
-fn deploy(env: &Env) -> RegistryContractClient {
-    let id = env.register_contract(None, RegistryContract);
-    RegistryContractClient::new(env, &id)
-}
-
-/// Deploy and initialise a registry; returns the client and the admin address.
-fn deploy_and_init(env: &Env) -> (RegistryContractClient, Address) {
-    let client = deploy(env);
-    let admin = Address::generate(env);
-    client.initialize(&admin);
-    (client, admin)
-}
+use common::{
+    assert_list_exact, assert_status_count, deploy, deploy_and_init, register_n_with_status,
+};
+use registry::{CampaignStatus, ContractError};
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // initialize()
@@ -170,7 +165,6 @@ fn test_register_with_category_filters_correctly() {
     let env = setup_env();
     let (client, _admin) = deploy_and_init(&env);
 
-
     let charity1 = Address::generate(&env);
     let charity2 = Address::generate(&env);
     let tech1 = Address::generate(&env);
@@ -189,7 +183,6 @@ fn test_register_with_category_filters_correctly() {
 fn test_register_with_category_deduplicates() {
     let env = setup_env();
     let (client, _admin) = deploy_and_init(&env);
-
 
     let campaign = Address::generate(&env);
     client.register_with_category(&campaign, &0);
@@ -239,7 +232,6 @@ fn test_register_with_status_filters_correctly() {
     let env = setup_env();
     let (client, _admin) = deploy_and_init(&env);
 
-
     let active1 = Address::generate(&env);
     let active2 = Address::generate(&env);
     let success1 = Address::generate(&env);
@@ -249,9 +241,24 @@ fn test_register_with_status_filters_correctly() {
     client.register_with_status(&success1, &CampaignStatus::Successful);
 
     assert_eq!(client.list(&0, &10).len(), 3);
-    assert_eq!(client.list_by_status(&CampaignStatus::Active, &0, &10).len(), 2);
-    assert_eq!(client.list_by_status(&CampaignStatus::Successful, &0, &10).len(), 1);
-    assert_eq!(client.list_by_status(&CampaignStatus::Cancelled, &0, &10).len(), 0);
+    assert_eq!(
+        client
+            .list_by_status(&CampaignStatus::Active, &0, &10)
+            .len(),
+        2
+    );
+    assert_eq!(
+        client
+            .list_by_status(&CampaignStatus::Successful, &0, &10)
+            .len(),
+        1
+    );
+    assert_eq!(
+        client
+            .list_by_status(&CampaignStatus::Cancelled, &0, &10)
+            .len(),
+        0
+    );
 }
 
 #[test]
@@ -259,13 +266,17 @@ fn test_register_with_status_deduplicates() {
     let env = setup_env();
     let (client, _admin) = deploy_and_init(&env);
 
-
     let campaign = Address::generate(&env);
     client.register_with_status(&campaign, &CampaignStatus::Active);
     client.register_with_status(&campaign, &CampaignStatus::Active); // duplicate
 
     assert_eq!(client.list(&0, &10).len(), 1);
-    assert_eq!(client.list_by_status(&CampaignStatus::Active, &0, &10).len(), 1);
+    assert_eq!(
+        client
+            .list_by_status(&CampaignStatus::Active, &0, &10)
+            .len(),
+        1
+    );
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -342,17 +353,69 @@ fn test_update_status_moves_campaign_between_buckets() {
     let (client, _admin) = deploy_and_init(&env);
     let campaign = Address::generate(&env);
 
-
     client.register_with_status(&campaign, &CampaignStatus::Active);
-    assert_eq!(client.list_by_status(&CampaignStatus::Active, &0, &10).len(), 1);
-    assert_eq!(client.list_by_status(&CampaignStatus::Successful, &0, &10).len(), 0);
+    assert_eq!(
+        client
+            .list_by_status(&CampaignStatus::Active, &0, &10)
+            .len(),
+        1
+    );
+    assert_eq!(
+        client
+            .list_by_status(&CampaignStatus::Successful, &0, &10)
+            .len(),
+        0
+    );
 
-    client.update_status(&campaign, &CampaignStatus::Active, &CampaignStatus::Successful);
+    client.update_status(
+        &campaign,
+        &CampaignStatus::Active,
+        &CampaignStatus::Successful,
+    );
 
-    assert_eq!(client.list_by_status(&CampaignStatus::Active, &0, &10).len(), 0);
-    assert_eq!(client.list_by_status(&CampaignStatus::Successful, &0, &10).len(), 1);
+    assert_eq!(
+        client
+            .list_by_status(&CampaignStatus::Active, &0, &10)
+            .len(),
+        0
+    );
+    assert_eq!(
+        client
+            .list_by_status(&CampaignStatus::Successful, &0, &10)
+            .len(),
+        1
+    );
     // Global list is unchanged
     assert_eq!(client.list(&0, &10).len(), 1);
+}
+
+/// Repeated authorized status transitions remain bound to the initialized
+/// admin, protecting the shared access-control boundary from role drift.
+#[test]
+fn test_admin_authority_remains_stable_across_status_transitions() {
+    let env = setup_env();
+    let (client, admin) = deploy_and_init(&env);
+    let campaign = Address::generate(&env);
+    client.register_with_status(&campaign, &CampaignStatus::Active);
+
+    client.update_status(
+        &campaign,
+        &CampaignStatus::Active,
+        &CampaignStatus::Successful,
+    );
+    client.update_status(
+        &campaign,
+        &CampaignStatus::Successful,
+        &CampaignStatus::Failed,
+    );
+
+    assert_eq!(
+        client
+            .list_by_status(&CampaignStatus::Failed, &0, &10)
+            .get(0),
+        Some(campaign)
+    );
+    assert!(env.auths().iter().any(|(address, _)| *address == admin));
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -383,10 +446,22 @@ fn test_list_by_status_pagination() {
         client.register_with_status(&Address::generate(&env), &CampaignStatus::Active);
     }
 
-    assert_eq!(client.list_by_status(&CampaignStatus::Active, &0, &3).len(), 3);
-    assert_eq!(client.list_by_status(&CampaignStatus::Active, &3, &3).len(), 2);
-    assert_eq!(client.list_by_status(&CampaignStatus::Active, &5, &3).len(), 0);
-    assert_eq!(client.list_by_status(&CampaignStatus::Active, &0, &0).len(), 0);
+    assert_eq!(
+        client.list_by_status(&CampaignStatus::Active, &0, &3).len(),
+        3
+    );
+    assert_eq!(
+        client.list_by_status(&CampaignStatus::Active, &3, &3).len(),
+        2
+    );
+    assert_eq!(
+        client.list_by_status(&CampaignStatus::Active, &5, &3).len(),
+        0
+    );
+    assert_eq!(
+        client.list_by_status(&CampaignStatus::Active, &0, &0).len(),
+        0
+    );
 }
 
 #[test]
@@ -405,6 +480,216 @@ fn test_get_campaigns_by_category_pagination() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
+// Privilege escalation edge cases (#1312)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+#[test]
+fn test_update_status_rejects_non_admin() {
+    // Non-admin caller should be rejected even if campaign is registered
+    let env = setup_env();
+    let (client, admin) = deploy_and_init(&env);
+    let campaign = Address::generate(&env);
+    let non_admin = Address::generate(&env);
+
+    client.register_with_status(&campaign, &CampaignStatus::Active);
+
+    // Switch to non-admin context
+    non_admin.require_auth();
+    let result = client.try_update_status(
+        &campaign,
+        &CampaignStatus::Active,
+        &CampaignStatus::Successful,
+    );
+
+    assert_eq!(
+        result,
+        Err(Ok(ContractError::Unauthorized)),
+        "non-admin should be rejected for update_status"
+    );
+}
+
+#[test]
+fn test_initialize_rejects_second_admin() {
+    // First admin initializes, second admin should not be able to reinitialize
+    let env = setup_env();
+    let (client, admin) = deploy_and_init(&env);
+    let second_admin = Address::generate(&env);
+
+    // Switch to second admin context
+    second_admin.require_auth();
+    let result = client.try_initialize(&second_admin);
+
+    assert_eq!(
+        result,
+        Err(Ok(ContractError::AlreadyInitialized)),
+        "second admin should not be able to reinitialize"
+    );
+}
+
+#[test]
+fn test_initialize_requires_admin_auth() {
+    // Test that initialize requires auth from the admin address being set
+    let env = setup_env();
+    let client = deploy(&env);
+    let admin = Address::generate(&env);
+    let imposter = Address::generate(&env);
+
+    // Imposter tries to initialize with admin address (should fail)
+    imposter.require_auth();
+    let result = client.try_initialize(&admin);
+
+    // Should fail because imposter is not the admin address being set
+    assert!(
+        result.is_err(),
+        "initialize should require auth from the admin address being set"
+    );
+}
+
+#[test]
+fn test_register_requires_exact_campaign_auth() {
+    // Campaign A should not be able to auth for Campaign B
+    let env = setup_env();
+    let (client, _admin) = deploy_and_init(&env);
+    let campaign_a = Address::generate(&env);
+    let campaign_b = Address::generate(&env);
+
+    // Campaign A tries to register Campaign B
+    campaign_a.require_auth();
+    let result = client.try_register(&campaign_b);
+
+    // Should fail because auth doesn't match the campaign being registered
+    assert!(
+        result.is_err(),
+        "campaign A should not be able to register campaign B"
+    );
+}
+
+#[test]
+fn test_update_status_invalid_transitions() {
+    // Test invalid status transitions (e.g., Active to Active, Failed to Active without proper flow)
+    let env = setup_env();
+    let (client, _admin) = deploy_and_init(&env);
+    let campaign = Address::generate(&env);
+
+    client.register_with_status(&campaign, &CampaignStatus::Active);
+
+    // Try invalid transition: Active to Active (should work but be a no-op)
+    client.update_status(&campaign, &CampaignStatus::Active, &CampaignStatus::Active);
+
+    // Campaign should still be in Active status
+    assert_eq!(
+        client
+            .list_by_status(&CampaignStatus::Active, &0, &10)
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn test_update_status_wrong_old_status() {
+    // Admin tries to update status with wrong old_status parameter
+    // This could be a privilege escalation if not handled correctly
+    let env = setup_env();
+    let (client, _admin) = deploy_and_init(&env);
+    let campaign = Address::generate(&env);
+
+    // Register campaign as Active
+    client.register_with_status(&campaign, &CampaignStatus::Active);
+
+    // Admin tries to update with wrong old_status (Active -> Successful but claiming old_status is Failed)
+    // The contract should still find and move the campaign since it checks actual status
+    client.update_status(
+        &campaign,
+        &CampaignStatus::Failed, // Wrong old_status
+        &CampaignStatus::Successful,
+    );
+
+    // Campaign should now be in Successful, not in Active or Failed
+    assert_eq!(
+        client
+            .list_by_status(&CampaignStatus::Active, &0, &10)
+            .len(),
+        0
+    );
+    assert_eq!(
+        client
+            .list_by_status(&CampaignStatus::Failed, &0, &10)
+            .len(),
+        0
+    );
+    assert_eq!(
+        client
+            .list_by_status(&CampaignStatus::Successful, &0, &10)
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn test_category_boundary_conditions() {
+    // Test edge cases for category IDs
+    let env = setup_env();
+    let (client, _admin) = deploy_and_init(&env);
+    let campaign = Address::generate(&env);
+
+    // Test with maximum u32 value
+    client.register_with_category(&campaign, &u32::MAX);
+
+    let result = client.get_campaigns_by_category(&u32::MAX, &0, &10);
+    assert_eq!(result.len(), 1, "should handle max category ID");
+}
+
+#[test]
+fn test_duplicate_registration_edge_cases() {
+    // Test multiple registration attempts with different auth patterns
+    let env = setup_env();
+    let (client, _admin) = deploy_and_init(&env);
+    let campaign = Address::generate(&env);
+
+    // First registration
+    client.register(&campaign);
+    assert_eq!(client.list(&0, &10).len(), 1);
+
+    // Try registering with category (should still deduplicate)
+    client.register_with_category(&campaign, &0);
+    assert_eq!(client.list(&0, &10).len(), 1);
+    assert_eq!(client.get_campaigns_by_category(&0, &0, &10).len(), 1);
+
+    // Try registering with status (should still deduplicate)
+    client.register_with_status(&campaign, &CampaignStatus::Active);
+    assert_eq!(client.list(&0, &10).len(), 1);
+    assert_eq!(
+        client
+            .list_by_status(&CampaignStatus::Active, &0, &10)
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn test_empty_campaign_lists() {
+    // Edge cases for empty lists and pagination
+    let env = setup_env();
+    let (client, _admin) = deploy_and_init(&env);
+
+    // Test list with empty registry
+    assert_eq!(client.list(&0, &10).len(), 0);
+    assert_eq!(client.list(&100, &10).len(), 0); // offset beyond empty list
+
+    // Test status lists with no campaigns
+    assert_eq!(
+        client
+            .list_by_status(&CampaignStatus::Active, &0, &10)
+            .len(),
+        0
+    );
+
+    // Test category lists with no campaigns
+    assert_eq!(client.get_campaigns_by_category(&0, &0, &10).len(), 0);
+    assert_eq!(client.get_campaigns_by_category(&0, &100, &10).len(), 0);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // Full lifecycle integration
 // ═══════════════════════════════════════════════════════════════════════════════
 
@@ -412,7 +697,6 @@ fn test_get_campaigns_by_category_pagination() {
 fn test_full_lifecycle_register_update_and_list() {
     let env = setup_env();
     let (client, _admin) = deploy_and_init(&env);
-
 
     let c1 = Address::generate(&env);
     let c2 = Address::generate(&env);
@@ -423,14 +707,34 @@ fn test_full_lifecycle_register_update_and_list() {
     client.register_with_status(&c3, &CampaignStatus::Failed);
 
     assert_eq!(client.list(&0, &10).len(), 3);
-    assert_eq!(client.list_by_status(&CampaignStatus::Active, &0, &10).len(), 2);
-    assert_eq!(client.list_by_status(&CampaignStatus::Failed, &0, &10).len(), 1);
+    assert_eq!(
+        client
+            .list_by_status(&CampaignStatus::Active, &0, &10)
+            .len(),
+        2
+    );
+    assert_eq!(
+        client
+            .list_by_status(&CampaignStatus::Failed, &0, &10)
+            .len(),
+        1
+    );
 
     // Admin transitions c1 to Successful
     client.update_status(&c1, &CampaignStatus::Active, &CampaignStatus::Successful);
 
-    assert_eq!(client.list_by_status(&CampaignStatus::Active, &0, &10).len(), 1);
-    assert_eq!(client.list_by_status(&CampaignStatus::Successful, &0, &10).len(), 1);
+    assert_eq!(
+        client
+            .list_by_status(&CampaignStatus::Active, &0, &10)
+            .len(),
+        1
+    );
+    assert_eq!(
+        client
+            .list_by_status(&CampaignStatus::Successful, &0, &10)
+            .len(),
+        1
+    );
     // Global count unchanged
     assert_eq!(client.list(&0, &10).len(), 3);
 }
